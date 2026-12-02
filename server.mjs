@@ -59,26 +59,32 @@ const matches = (value, key) => {
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const render = promisify(execFile);
 const pdfSources = new URL('pdf-sources.json', data);
+const bookIds = ['1', '2', '3'];
 const normalize = answer => answer.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
 const validShort = value => typeof value === 'string' && value.length <= 300 && !!normalize(value);
 const isCorrect = (answer, expected) => typeof expected === 'string'
   ? normalize(answer) === normalize(expected)
   : answer === expected;
 
-async function pdfPage(book, value, crop = []) {
-  let sources;
+function readPdfSources() {
   try {
-    sources = JSON.parse(readFileSync(pdfSources, 'utf8'));
+    return JSON.parse(readFileSync(pdfSources, 'utf8'));
   } catch {
     throw fail(503, '문제집 PDF 연결 설정을 확인해 주세요.');
   }
+}
+
+async function pdfPage(book, value, crop = []) {
+  const sources = readPdfSources();
   const source = sources[book];
   if (!source?.path || !Number.isSafeInteger(source.pages)) {
     throw fail(503, '문제집 PDF 연결 설정을 확인해 주세요.');
   }
-  const number = Number(value);
-  if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(number) || number > source.pages) {
-    throw fail(400, `PDF 페이지를 1~${source.pages} 사이로 입력해 주세요.`);
+  const offset = source.pageOffset ?? 0;
+  if (!Number.isSafeInteger(offset)) throw fail(503, '문제집 쪽수 설정을 확인해 주세요.');
+  const number = Number(value) + offset;
+  if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(number) || number < 1 || number > source.pages) {
+    throw fail(400, `쪽 번호를 ${Math.max(1, 1 - offset)}~${source.pages - offset} 사이로 입력해 주세요.`);
   }
   try {
     const { stdout } = await render(sources.renderer, [
@@ -117,14 +123,23 @@ async function scanPage(book, pageNumber) {
 }
 
 async function importQuestions({ book, refs } = {}) {
-  if (!['1', '2'].includes(book) || !Array.isArray(refs) || refs.length < 1 || refs.length > 20 ||
+  if (!bookIds.includes(book) || !Array.isArray(refs) || refs.length < 1 || refs.length > 20 ||
       !refs.every(ref => ref && /^[1-9]\d{0,2}$/.test(ref.page) && /^[1-9]\d{0,2}(?:-[1-9]\d?)?$/.test(ref.number))) {
     throw fail(400, '문제집과 1~20개의 페이지·문항 번호를 입력해 주세요.');
   }
+  const regions = readPdfSources()[book]?.questionRegions;
   const pages = new Map();
   const found = [];
   const missing = [];
   for (const { page, number } of refs) {
+    const region = regions?.[page]?.[number];
+    if (Array.isArray(region) && region.length === 4 && region.every(Number.isSafeInteger) &&
+        region[0] >= 0 && region[1] >= 0 && region[2] > 0 && region[3] > 0) {
+      const [x, y, width, height] = region.map(String);
+      const bytes = await pdfPage(book, page, ['-x', x, '-y', y, '-W', width, '-H', height]);
+      found.push({ book, page, number, text: '', image: jpeg(bytes), answer: null });
+      continue;
+    }
     if (!pages.has(page)) pages.set(page, await scanPage(book, page));
     const { width, height, labels } = pages.get(page);
     const matches = labels.filter(label => label.number === number);
@@ -137,8 +152,9 @@ async function importQuestions({ book, refs } = {}) {
       .sort((a, b) => a.y - b.y)[0];
     const x = Math.floor((label.x - .012) * width);
     const y = Math.floor((label.y - .008) * height);
-    const right = Math.floor((label.column ? .946 : .496) * width);
-    const bottom = Math.floor((next ? next.y - .011 : .927) * height);
+    const fullWidth = book === '3' && !labels.some(item => item.column);
+    const right = Math.floor((label.column ? .946 : fullWidth ? .69 : .496) * width);
+    const bottom = Math.floor((next ? next.y - .004 : .927) * height);
     if (bottom - y < 20 || right - x < 20) {
       missing.push({ page, number });
       continue;
@@ -181,13 +197,20 @@ function validateExam(body) {
   }
   const questions = body.questions.map((q, i) => {
     if (!q || !['book', 'page', 'number', 'text', 'image'].every(field => typeof q[field] === 'string') ||
-        !['1', '2'].includes(q.book) || !q.page.trim() || !q.number.trim() ||
+        !bookIds.includes(q.book) || !q.page.trim() || !q.number.trim() ||
         (!q.text.trim() && !q.image) || q.text.length > 12000 ||
         (q.image && (q.image.length > 2_000_000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(q.image))) ||
         !(q.answer === null || validChoice(q.answer) || validShort(q.answer))) {
       throw fail(400, `${i + 1}번 문항의 출처, 원문, 정답 또는 이미지 크기를 확인해 주세요.`);
     }
-    return { book: q.book, page: q.page.trim(), number: q.number.trim(), text: q.text, image: q.image, answer: q.answer };
+    const options = q.options;
+    if (options !== undefined && (!validChoice(q.answer) || !Array.isArray(options) || options.length !== 5 ||
+        !options.every(value => typeof value === 'string' && value.length <= 80 && /^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(value)) ||
+        new Set(options).size !== 5)) {
+      throw fail(400, `${i + 1}번 문항의 숫자 보기 5개와 정답 위치를 확인해 주세요.`);
+    }
+    return { book: q.book, page: q.page.trim(), number: q.number.trim(), text: q.text, image: q.image, answer: q.answer,
+      ...(options === undefined ? {} : { options }) };
   });
   return { date: body.date, title, questions };
 }
@@ -213,7 +236,7 @@ createServer(async (req, res) => {
     const key = req.headers.authorization?.replace(/^Bearer /, '');
     const admin = matches(key, keys.admin);
     if (!admin && !matches(key, keys.student)) throw fail(401, '접속 코드를 확인해 주세요.');
-    const pdf = /^\/api\/exams\/pdf\/([12])$/.exec(path);
+    const pdf = /^\/api\/exams\/pdf\/([123])$/.exec(path);
     if (req.method === 'GET' && pdf) {
       if (!admin) throw fail(403, '관리자만 문제집을 열 수 있습니다.');
       const pageNumber = new URL(req.url, 'http://localhost').searchParams.get('page');
@@ -240,8 +263,8 @@ createServer(async (req, res) => {
     if (!exam) throw fail(404, '시험을 찾을 수 없습니다.');
     const questions = JSON.parse(exam.questions);
     if (req.method === 'GET' && !route[2]) {
-      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer }) => ({
-        text, image, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
+      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer, options }) => ({
+        text, image, options, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
       })) });
     }
     if (req.method === 'GET' && route[2]) {
