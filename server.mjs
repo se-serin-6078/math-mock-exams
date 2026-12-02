@@ -60,6 +60,7 @@ const fail = (status, message) => Object.assign(new Error(message), { status });
 const render = promisify(execFile);
 const pdfSources = new URL('pdf-sources.json', data);
 const bookIds = ['1', '2', '3'];
+const questionKeys = JSON.parse(process.env.WORKBOOK_QUESTION_KEYS || '{}');
 const normalize = answer => answer.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
 const validShort = value => typeof value === 'string' && value.length <= 300 && !!normalize(value);
 const isCorrect = (answer, expected) => typeof expected === 'string'
@@ -128,6 +129,7 @@ async function importQuestions({ book, refs } = {}) {
     throw fail(400, '문제집과 1~20개의 페이지·문항 번호를 입력해 주세요.');
   }
   const regions = readPdfSources()[book]?.questionRegions;
+  const keysForBook = questionKeys[book];
   const pages = new Map();
   const found = [];
   const missing = [];
@@ -164,7 +166,7 @@ async function importQuestions({ book, refs } = {}) {
     ]);
     found.push({ book, page, number, text: '', image: jpeg(bytes), answer: null });
   }
-  return { found, missing };
+  return { found: found.map(question => ({ ...question, key: keysForBook?.[question.page]?.[question.number] })), missing };
 }
 
 async function readBody(req) {
@@ -263,8 +265,8 @@ createServer(async (req, res) => {
     if (!exam) throw fail(404, '시험을 찾을 수 없습니다.');
     const questions = JSON.parse(exam.questions);
     if (req.method === 'GET' && !route[2]) {
-      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer, options }) => ({
-        text, image, options, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
+      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer, options, page, number }) => ({
+        text, image, options, page, number, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
       })) });
     }
     if (req.method === 'GET' && route[2]) {

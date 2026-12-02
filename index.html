@@ -44,8 +44,10 @@ dialog::backdrop { background: #0e252aaa; }
 .score { font-size: 3rem; font-weight: 750; color: #006659; }
 ol { padding-inline-start: 23px; }
 .paper img { max-height: 52vh; object-fit: contain; object-position: left top; }
+.print-only { display: none; }
 @media print {
   header, #notice, .no-print { display: none !important; }
+  .print-only { display: block; }
   :root, section, fieldset { background: white; }
   main { padding: 0; max-width: none; }
   fieldset { break-inside: avoid; }
@@ -116,7 +118,7 @@ function login() {
   form.append(labeled('접속 코드', node('input', null, { type: 'password', name: 'key', required: '', autocomplete: 'current-password' })));
   submit(form, '들어가기', async fields => {
     key = fields.get('key').trim();
-    await list();
+    await list(true);
     sessionStorage.setItem('exam-key', key);
   });
   card.append(node('h1', '모의고사 접속'), form);
@@ -125,9 +127,10 @@ function login() {
 
 logout.onclick = () => { sessionStorage.removeItem('exam-key'); key = ''; notice.textContent = ''; login(); };
 
-async function list() {
+async function list(openPreview = false) {
   const { role, exams } = await api('');
   logout.hidden = false;
+  if (role === 'admin' && openPreview) return createBatch();
   const top = node('div', null, { class: 'row between' });
   top.append(node('h1', role === 'admin' ? '시험 관리' : '모의고사 목록'));
   if (role === 'admin') top.append(button('새 시험 만들기', createBatch));
@@ -175,7 +178,7 @@ function parseRefs(input) {
   return refs;
 }
 
-function numericChoices(input) {
+function numericVariants(input) {
   const value = input.trim().normalize('NFKC').replace(/[−–]/gu, '-');
   const parts = /^([+-]?)(\d{1,15})(?:\.(\d{1,8})|\s*\/\s*([1-9]\d{0,8}))?$/.exec(value);
   if (!parts) throw new Error('정답을 숫자 하나로 입력해 주세요. 예: -3, 2.5, 3/4');
@@ -189,12 +192,19 @@ function numericChoices(input) {
     const digits = String(number < 0n ? -number : number).padStart(fraction.length + 1, '0');
     return (number < 0n ? '-' : '') + digits.slice(0, -fraction.length) + '.' + digits.slice(-fraction.length);
   }
-  const options = [-2n, -1n, 0n, 1n, 2n].map(offset => format(correct + offset * step));
+  return { correct: format(correct), nearby: [-2n, -1n, 1n, 2n].map(offset => format(correct + offset * step)) };
+}
+
+function numericChoices(input) {
+  const parts = (Array.isArray(input) ? input : [input]).map(numericVariants);
+  const correct = parts.map(part => part.correct).join(', ');
+  const options = [correct, ...[0, 1, 2, 3].map(index => parts.map((part, position) =>
+    position === index % parts.length ? part.nearby[index] : part.correct).join(', '))];
   for (let i = options.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [options[i], options[j]] = [options[j], options[i]];
   }
-  return { options, answer: options.indexOf(format(correct)) + 1 };
+  return { options, answer: options.indexOf(correct) + 1 };
 }
 
 function showOptions(field, options) {
@@ -204,68 +214,51 @@ function showOptions(field, options) {
   field.append(list);
 }
 
-function paper(questions, edit) {
+function choiceButtons(field, question, index, extraClass = '') {
+  const row = node('div', null, { class: 'row choices ' + extraClass });
+  for (const choice of choices) {
+    const label = node('label');
+    label.append(node('input', null, { type: 'radio', name: 'q' + index, value: choice, required: '' }),
+      node('span', question.options ? choice + '. ' + question.options[choice - 1] : choice + '번'));
+    row.append(label);
+  }
+  field.append(row);
+}
+
+function questionSource(question) {
+  return question?.page && question?.number ? `${question.page}쪽 ${question.number}번` : '';
+}
+
+function paper(questions, interactive = false) {
   const container = node('div', null, { class: 'paper' });
   questions.forEach((q, i) => {
     const field = node('fieldset');
     field.append(node('legend', (i + 1) + '번'));
     if (q.text) field.append(node('p', q.text, { class: 'question' }));
     if (q.image) field.append(node('img', null, { src: q.image, alt: (i + 1) + '번 문제' }));
-    showOptions(field, q.options);
-    if (edit) edit(field, q, i);
+    if (q.key?.instruction) field.append(node('p', q.key.instruction, { class: 'question' }));
+    if (interactive) {
+      if (q.options) {
+        const printOptions = node('div', null, { class: 'print-only' });
+        showOptions(printOptions, q.options);
+        field.append(printOptions);
+      }
+      choiceButtons(field, q, i, 'no-print');
+    } else showOptions(field, q.options);
     container.append(field);
   });
   return container;
 }
 
-function editImportedQuestion(field, question, i) {
-  const controls = node('div', null, { class: 'no-print' });
-  const cropStatus = node('p', `${question.page}쪽 ${question.number}번` +
-    (question.image ? '' : ' · 자동 검색 실패. 원본에서 문항 영역을 선택하세요.'));
-  const adjust = button('문항 영역 다시 자르기', async () => {
-    const { image } = await api('/pdf/' + question.book + '?page=' + encodeURIComponent(question.page));
-    if (!field.isConnected) return;
-    await pickRegion(image, `${question.page}쪽 ${question.number}번`, crop => {
-      question.image = crop;
-      let shown = field.querySelector('img');
-      if (!shown) {
-        shown = node('img', null, { alt: (i + 1) + '번 문제' });
-        generated.before(shown);
-      }
-      shown.src = crop;
-      cropStatus.textContent = `${question.page}쪽 ${question.number}번`;
-    });
-  }, true);
-  const mode = select('import-answer-type', [['written', '주관식 유지'], ['number', '숫자 5지선다로 변환'], ['choice', '원래 보기 5개 사용']]);
-  const answerField = node('div');
-  const generated = node('div');
-  const setAnswer = () => {
-    question.answer = null;
-    delete question.options;
-    generated.replaceChildren();
-    answerField.replaceChildren();
-    if (mode.value === 'number') {
-      const exact = node('input', null, { maxlength: '30', placeholder: '예: -3, 2.5, 3/4' });
-      exact.oninput = () => {
-        question.answer = null;
-        delete question.options;
-        generated.replaceChildren();
-      };
-      answerField.append(labeled('확인한 정답', exact), button('보기 5개 만들기', () => {
-        Object.assign(question, numericChoices(exact.value));
-        generated.replaceChildren();
-        showOptions(generated, question.options);
-      }, true));
-    } else if (mode.value === 'choice') {
-      const answer = select('import-answer', [['', '선택'], ...choices.map(n => [n, n + '번'])]);
-      answer.onchange = () => { question.answer = Number(answer.value) || null; };
-      answerField.append(labeled('정답 번호', answer));
-    }
-  };
-  mode.onchange = setAnswer;
-  question.ready = () => Boolean(question.image) && (mode.value === 'written' || question.answer !== null);
-  controls.append(cropStatus, adjust, labeled('답안 유형', mode), answerField);
-  field.append(generated, controls);
+function previewResults(questions, fields) {
+  const answers = questions.map((_, i) => Number(fields.get('q' + i)));
+  const correct = questions.filter((q, i) => q.answer === answers[i]).length;
+  const card = node('section', null, { class: 'no-print', role: 'status' });
+  const detail = node('ol');
+  questions.forEach((q, i) => detail.append(node('li',
+    `${questionSource(q)} · ${q.answer === answers[i] ? '정답' : '오답'} · 선택 ${answers[i]}번 · 정답 ${q.answer}번`)));
+  card.append(node('h2', '채점 결과'), node('p', `${Math.round(correct * 100 / questions.length)}점`, { class: 'score' }), detail);
+  return card;
 }
 
 const workbookOptions = [
@@ -276,41 +269,46 @@ const workbookOptions = [
 
 function createBatch() {
   const form = node('form', null, { class: 'no-print' });
-  const date = node('input', null, { name: 'date', type: 'date', required: '' });
-  date.value = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', dateStyle: 'short' }).format(new Date());
-  const title = node('input', null, { name: 'title', required: '', maxlength: '100' });
-  title.value = '수학 모의고사';
-  form.append(labeled('시험 날짜', date), labeled('시험 이름', title),
-    labeled('문제집', select('book', workbookOptions)),
+  form.append(labeled('문제집', select('book', workbookOptions)),
     labeled('가져올 문제 (책에 인쇄된 쪽수)', node('textarea', null, { name: 'refs', rows: '4', required: '', maxlength: '700',
       placeholder: '9쪽 5번 / 12쪽 2-1번, 2-2번 / 13쪽 4-2번' })));
   const preview = node('div');
   let version = 0;
   form.oninput = () => { version++; preview.replaceChildren(); };
-  submit(form, '시험지 만들기', async fields => {
+  submit(form, '시험지 미리보기', async fields => {
     const refs = parseRefs(fields.get('refs').trim());
     const current = ++version;
-    preview.replaceChildren(node('p', 'PDF에서 문항을 찾고 있습니다.', { role: 'status', class: 'no-print' }));
+    preview.replaceChildren(node('p', '시험지를 만들고 있습니다.', { role: 'status', class: 'no-print' }));
     try {
       const { found, missing } = await api('/pdf/import', { book: fields.get('book'), refs });
       if (current !== version) return;
+      const questions = found.map(question => question.key?.kind === 'number'
+        ? { ...question, ...numericChoices(question.key.answer) }
+        : { ...question, answer: question.key?.answer });
+      const refText = items => items.map(ref => ref.page + '쪽 ' + ref.number + '번').join(', ');
+      const unknown = questions.filter(q => !choices.includes(q.answer));
       preview.replaceChildren();
-      if (missing.length) preview.append(node('p', '찾지 못한 문항 · ' + missing.map(ref => ref.page + '쪽 ' + ref.number + '번').join(', '),
-        { role: 'status', class: 'no-print' }));
-      const byRef = new Map(found.map(q => [q.page + ':' + q.number, q]));
-      const questions = refs.map(ref => ({ book: fields.get('book'), ...ref, text: '', image: '', answer: null,
-        ...byRef.get(ref.page + ':' + ref.number) }));
-      const checkedQuestions = () => questions.map(({ ready, ...q }, i) => {
-        if (!ready()) throw new Error(`${i + 1}번 문항의 영역과 답안 설정을 확인해 주세요.`);
-        return q;
-      });
-      const actions = node('div', null, { class: 'row no-print' });
-      actions.append(button('시험지 인쇄', () => { checkedQuestions(); window.print(); }, true));
-      actions.append(button('시험 등록', async () => {
-        await api('', { date: fields.get('date'), title: fields.get('title'), questions: checkedQuestions() });
-        await list();
-      }));
-      preview.append(node('h2', fields.get('title')), actions, paper(questions, editImportedQuestion));
+      if (missing.length) preview.append(node('p', '찾지 못한 문항 · ' + refText(missing), { role: 'status' }));
+      if (unknown.length) preview.append(node('p', '원문 미리보기 · 유형 또는 정답 확인이 필요한 문항: ' + refText(unknown), { role: 'status' }));
+      if (!questions.length) return;
+      preview.append(node('h2', missing.length || unknown.length ? '시험지 초안' : '수학 모의고사'));
+      if (!missing.length && !unknown.length) {
+        const answers = node('form');
+        const result = node('div', null, { class: 'no-print' });
+        answers.append(paper(questions, true));
+        submit(answers, '채점 결과 보기', fields => {
+          result.replaceChildren(previewResults(questions, fields));
+          result.scrollIntoView({ block: 'start' });
+        });
+        answers.lastElementChild.classList.add('no-print');
+        answers.onchange = () => result.replaceChildren();
+        const print = button('시험지 인쇄', () => window.print(), true);
+        print.classList.add('no-print');
+        preview.append(print, answers, result);
+      } else {
+        preview.append(paper(questions));
+      }
+      preview.scrollIntoView({ block: 'start' });
     } catch (error) {
       if (current !== version) return;
       preview.replaceChildren();
@@ -468,14 +466,7 @@ async function take(id) {
       form.append(field);
       return;
     }
-    const row = node('div', null, { class: 'row choices' });
-    for (const choice of choices) {
-      const label = node('label');
-      label.append(node('input', null, { type: 'radio', name: 'q' + i, value: choice, required: '' }),
-        node('span', q.options ? choice + '. ' + q.options[choice - 1] : choice + '번'));
-      row.append(label);
-    }
-    field.append(row);
+    choiceButtons(field, q, i);
     form.append(field);
   });
   submit(form, '답안 제출', async fields => {
@@ -487,6 +478,11 @@ async function take(id) {
     if (result.score === null) card.append(node('h2', '답안을 제출했습니다.'));
     else card.append(node('h2', '채점 결과'), node('p', result.score + '점', { class: 'score' }),
       node('p', result.total + '문항 중 ' + result.correct + '문항 정답'));
+    if (exam.questions.some(questionSource)) {
+      const detail = node('ol');
+      for (const q of exam.questions) detail.append(node('li', questionSource(q) || '출처 정보 없음'));
+      card.append(detail);
+    }
     card.append(button('시험 목록', list));
     view.replaceChildren(node('h1', exam.title), card);
   });
@@ -508,21 +504,23 @@ async function results(id) {
     const detail = node('ol');
     attempt.answers.forEach((answer, i) => {
       const expected = exam.questions[i].answer;
+      const source = questionSource(exam.questions[i]);
+      const prefix = source ? source + ' · ' : '';
       if (expected === null) {
-        detail.append(node('li', '응답 ' + answer));
+        detail.append(node('li', prefix + '응답 ' + answer));
         return;
       }
       const format = value => typeof value === 'number' ? value + '번' : value;
       const normalize = value => value.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
       const correct = typeof expected === 'string' ? normalize(answer) === normalize(expected) : answer === expected;
-      detail.append(node('li', '응답 ' + format(answer) + ' · 정답 ' + format(expected) + ' · ' + (correct ? '정답' : '오답')));
+      detail.append(node('li', prefix + '응답 ' + format(answer) + ' · 정답 ' + format(expected) + ' · ' + (correct ? '정답' : '오답')));
     });
     card.append(node('h2', attempt.score < 0 ? '답안 제출' : attempt.score + '점'), node('p', when), detail);
     view.append(card);
   }
 }
 
-if (key) list().catch(login);
+if (key) list(true).catch(login);
 else login();
 </script>
 </html>
