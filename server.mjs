@@ -1,0 +1,247 @@
+import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { unlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const data = new URL('./data/', import.meta.url);
+mkdirSync(data, { recursive: true });
+const credentials = new URL('access.json', data);
+try {
+  writeFileSync(credentials, JSON.stringify({
+    admin: randomBytes(12).toString('hex'),
+    student: randomBytes(12).toString('hex'),
+  }, null, 2), { flag: 'wx', mode: 0o600 });
+} catch (error) {
+  if (error.code !== 'EEXIST') throw error;
+}
+const keys = JSON.parse(readFileSync(credentials, 'utf8'));
+const db = new DatabaseSync(new URL('exams.sqlite', data));
+db.exec(`
+  PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS exams (
+    id TEXT PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL, questions TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS attempts (
+    id TEXT PRIMARY KEY, exam_id TEXT NOT NULL REFERENCES exams(id),
+    submitted_at TEXT NOT NULL, answers TEXT NOT NULL, score INTEGER NOT NULL
+  );
+`);
+const exams = db.prepare('SELECT * FROM exams ORDER BY date DESC, rowid DESC');
+const examById = db.prepare('SELECT * FROM exams WHERE id = ?');
+const insertExam = db.prepare('INSERT INTO exams VALUES (?, ?, ?, ?)');
+const attempts = db.prepare('SELECT * FROM attempts WHERE exam_id = ? ORDER BY rowid DESC');
+const insertAttempt = db.prepare('INSERT INTO attempts VALUES (?, ?, ?, ?, ?)');
+const page = readFileSync(new URL('./index.html', import.meta.url));
+const validChoice = value => Number.isInteger(value) && value >= 1 && value <= 5;
+const matches = (value, key) => {
+  const supplied = Buffer.from(value ?? '');
+  const expected = Buffer.from(key);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
+};
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const render = promisify(execFile);
+const pdfSources = new URL('pdf-sources.json', data);
+const normalize = answer => answer.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
+const validShort = value => typeof value === 'string' && value.length <= 300 && !!normalize(value);
+const isCorrect = (answer, expected) => typeof expected === 'string'
+  ? normalize(answer) === normalize(expected)
+  : answer === expected;
+
+async function pdfPage(book, value, crop = []) {
+  let sources;
+  try {
+    sources = JSON.parse(readFileSync(pdfSources, 'utf8'));
+  } catch {
+    throw fail(503, '문제집 PDF 연결 설정을 확인해 주세요.');
+  }
+  const source = sources[book];
+  const number = Number(value);
+  if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(number) || number > source.pages) {
+    throw fail(400, `PDF 페이지를 1~${source.pages} 사이로 입력해 주세요.`);
+  }
+  try {
+    const { stdout } = await render(sources.renderer, [
+      '-f', String(number), '-l', String(number), '-r', '155', ...crop, '-jpeg', '-singlefile', source.path,
+    ], { encoding: 'buffer', timeout: 15000, maxBuffer: 5_000_000, windowsHide: true });
+    if (stdout[0] !== 255 || stdout[1] !== 216) throw new Error('Missing JPEG output');
+    return stdout;
+  } catch {
+    throw fail(503, 'PDF 페이지를 열 수 없습니다. 원본 파일과 변환 도구가 있는지 확인해 주세요.');
+  }
+}
+
+const jpeg = bytes => 'data:image/jpeg;base64,' + bytes.toString('base64');
+const scanScript = fileURLToPath(new URL('./scan-questions.ps1', import.meta.url));
+
+async function scanPage(book, pageNumber) {
+  const bytes = await pdfPage(book, pageNumber);
+  const temp = new URL('scan-' + randomUUID() + '.jpg', data);
+  await writeFile(temp, bytes);
+  try {
+    const { stdout } = await render('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scanScript,
+      '-ImagePath', fileURLToPath(temp),
+    ], { timeout: 25000, windowsHide: true });
+    return JSON.parse(stdout);
+  } catch {
+    throw fail(503, '스캔 문항 번호를 읽을 수 없습니다. Windows 한국어 OCR을 확인해 주세요.');
+  } finally {
+    await unlink(temp);
+  }
+}
+
+async function importQuestions({ book, refs } = {}) {
+  if (!['1', '2'].includes(book) || !Array.isArray(refs) || refs.length < 1 || refs.length > 20 ||
+      !refs.every(ref => ref && /^[1-9]\d{0,2}$/.test(ref.page) && /^[1-9]\d{0,2}(?:-[1-9]\d?)?$/.test(ref.number))) {
+    throw fail(400, '문제집과 1~20개의 페이지·문항 번호를 입력해 주세요.');
+  }
+  const pages = new Map();
+  const found = [];
+  const missing = [];
+  for (const { page, number } of refs) {
+    if (!pages.has(page)) pages.set(page, await scanPage(book, page));
+    const { width, height, labels } = pages.get(page);
+    const matches = labels.filter(label => label.number === number);
+    if (matches.length !== 1) {
+      missing.push({ page, number });
+      continue;
+    }
+    const label = matches[0];
+    const next = labels.filter(item => item.column === label.column && item.y > label.y + .01)
+      .sort((a, b) => a.y - b.y)[0];
+    const x = Math.floor((label.x - .012) * width);
+    const y = Math.floor((label.y - .008) * height);
+    const right = Math.floor((label.column ? .946 : .496) * width);
+    const bottom = Math.floor((next ? next.y - .011 : .927) * height);
+    if (bottom - y < 20 || right - x < 20) {
+      missing.push({ page, number });
+      continue;
+    }
+    const bytes = await pdfPage(book, page, [
+      '-x', String(x), '-y', String(y), '-W', String(right - x), '-H', String(bottom - y),
+    ]);
+    found.push({ book, page, number, text: '', image: jpeg(bytes), answer: null });
+  }
+  return { found, missing };
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 20_000_000) throw fail(413, '시험 이미지의 전체 용량이 너무 큽니다.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString());
+  } catch {
+    throw fail(400, '요청 형식을 확인해 주세요.');
+  }
+}
+
+function validateExam(body) {
+  if (typeof body?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date)) {
+    throw fail(400, '시험 날짜를 입력해 주세요.');
+  }
+  const parsedDate = new Date(body.date);
+  if (isNaN(parsedDate) || parsedDate.toISOString().slice(0, 10) !== body.date) {
+    throw fail(400, '올바른 시험 날짜를 입력해 주세요.');
+  }
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  if (!title || title.length > 100 || !Array.isArray(body.questions) ||
+      body.questions.length < 1 || body.questions.length > 20) {
+    throw fail(400, '시험 이름과 1~20개 문항을 입력해 주세요.');
+  }
+  const questions = body.questions.map((q, i) => {
+    if (!q || !['book', 'page', 'number', 'text', 'image'].every(field => typeof q[field] === 'string') ||
+        !['1', '2'].includes(q.book) || !q.page.trim() || !q.number.trim() ||
+        (!q.text.trim() && !q.image) || q.text.length > 12000 ||
+        (q.image && (q.image.length > 2_000_000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(q.image))) ||
+        !(q.answer === null || validChoice(q.answer) || validShort(q.answer))) {
+      throw fail(400, `${i + 1}번 문항의 출처, 원문, 정답 또는 이미지 크기를 확인해 주세요.`);
+    }
+    return { book: q.book, page: q.page.trim(), number: q.number.trim(), text: q.text, image: q.image, answer: q.answer };
+  });
+  return { date: body.date, title, questions };
+}
+
+createServer(async (req, res) => {
+  const json = (status, body) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'GET' && path === '/') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'",
+      });
+      return res.end(page);
+    }
+    const key = req.headers.authorization?.replace(/^Bearer /, '');
+    const admin = matches(key, keys.admin);
+    if (!admin && !matches(key, keys.student)) throw fail(401, '접속 코드를 확인해 주세요.');
+    const pdf = /^\/api\/exams\/pdf\/([12])$/.exec(path);
+    if (req.method === 'GET' && pdf) {
+      if (!admin) throw fail(403, '관리자만 문제집을 열 수 있습니다.');
+      const pageNumber = new URL(req.url, 'http://localhost').searchParams.get('page');
+      return json(200, { image: jpeg(await pdfPage(pdf[1], pageNumber)) });
+    }
+    if (req.method === 'POST' && path === '/api/exams/pdf/import') {
+      if (!admin) throw fail(403, '관리자만 문제집을 열 수 있습니다.');
+      return json(200, await importQuestions((await readBody(req)) ?? {}));
+    }
+    if (req.method === 'GET' && path === '/api/exams') {
+      return json(200, { role: admin ? 'admin' : 'student', exams: exams.all().map(({ id, date, title, questions }) => ({
+        id, date, title, count: JSON.parse(questions).length,
+      })) });
+    }
+    if (req.method === 'POST' && path === '/api/exams') {
+      if (!admin) throw fail(403, '관리자만 시험을 만들 수 있습니다.');
+      const { date, title, questions } = validateExam(await readBody(req));
+      const id = randomUUID();
+      insertExam.run(id, date, title, JSON.stringify(questions));
+      return json(201, { id });
+    }
+    const route = /^\/api\/exams\/([\da-f-]+)(\/attempts)?$/.exec(path);
+    const exam = route && examById.get(route[1]);
+    if (!exam) throw fail(404, '시험을 찾을 수 없습니다.');
+    const questions = JSON.parse(exam.questions);
+    if (req.method === 'GET' && !route[2]) {
+      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer }) => ({
+        text, image, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
+      })) });
+    }
+    if (req.method === 'GET' && route[2]) {
+      if (!admin) throw fail(403, '관리자만 응시 내역을 볼 수 있습니다.');
+      return json(200, attempts.all(exam.id).map(row => ({ ...row, answers: JSON.parse(row.answers) })));
+    }
+    if (req.method === 'POST' && route[2]) {
+      if (admin) throw fail(403, '학생 코드로 접속해 주세요.');
+      const { answers } = (await readBody(req)) ?? {};
+      if (!Array.isArray(answers) || answers.length !== questions.length ||
+          !answers.every((answer, i) => questions[i].answer === null || typeof questions[i].answer === 'string'
+            ? validShort(answer) : validChoice(answer))) {
+        throw fail(400, '모든 문항의 답을 입력해 주세요.');
+      }
+      const manual = questions.some(q => q.answer === null);
+      const correct = manual ? null : questions.filter((q, i) => isCorrect(answers[i], q.answer)).length;
+      const score = manual ? -1 : Math.round(correct * 100 / questions.length);
+      insertAttempt.run(randomUUID(), exam.id, new Date().toISOString(), JSON.stringify(answers), score);
+      return json(201, { score: manual ? null : score, correct, total: questions.length });
+    }
+    throw fail(405, '지원하지 않는 요청입니다.');
+  } catch (error) {
+    if (!error.status) console.error(error);
+    json(error.status || 500, { error: error.status ? error.message : '서버 오류가 발생했습니다.' });
+  }
+}).listen(Number(process.env.PORT || 3847), '127.0.0.1', () => {
+  console.log(`http://127.0.0.1:${process.env.PORT || 3847}`);
+});
