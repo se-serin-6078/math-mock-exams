@@ -4,21 +4,35 @@ import { promisify } from 'node:util';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { unlink, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-const data = new URL('./data/', import.meta.url);
+const { ADMIN_CODE, STUDENT_CODE, RAILWAY_ENVIRONMENT_ID, RAILWAY_VOLUME_MOUNT_PATH } = process.env;
+if (RAILWAY_ENVIRONMENT_ID && !RAILWAY_VOLUME_MOUNT_PATH) {
+  throw new Error('Attach a Railway volume before starting the service.');
+}
+if ((RAILWAY_ENVIRONMENT_ID || ADMIN_CODE !== undefined || STUDENT_CODE !== undefined) &&
+    (!/^[A-Za-z0-9_-]{16,128}$/.test(ADMIN_CODE ?? '') ||
+     !/^[A-Za-z0-9_-]{16,128}$/.test(STUDENT_CODE ?? '') || ADMIN_CODE === STUDENT_CODE)) {
+  throw new Error('Set distinct ADMIN_CODE and STUDENT_CODE values of 16–128 URL-safe characters.');
+}
+const dataPath = process.env.DATA_DIR || RAILWAY_VOLUME_MOUNT_PATH;
+const data = dataPath ? pathToFileURL(resolve(dataPath) + sep) : new URL('./data/', import.meta.url);
 mkdirSync(data, { recursive: true });
 const credentials = new URL('access.json', data);
-try {
-  writeFileSync(credentials, JSON.stringify({
-    admin: randomBytes(12).toString('hex'),
-    student: randomBytes(12).toString('hex'),
-  }, null, 2), { flag: 'wx', mode: 0o600 });
-} catch (error) {
-  if (error.code !== 'EEXIST') throw error;
+let keys = { admin: ADMIN_CODE, student: STUDENT_CODE };
+if (!ADMIN_CODE) {
+  try {
+    writeFileSync(credentials, JSON.stringify({
+      admin: randomBytes(12).toString('hex'),
+      student: randomBytes(12).toString('hex'),
+    }, null, 2), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  keys = JSON.parse(readFileSync(credentials, 'utf8'));
 }
-const keys = JSON.parse(readFileSync(credentials, 'utf8'));
 const db = new DatabaseSync(new URL('exams.sqlite', data));
 db.exec(`
   PRAGMA foreign_keys = ON;
@@ -59,6 +73,9 @@ async function pdfPage(book, value, crop = []) {
     throw fail(503, '문제집 PDF 연결 설정을 확인해 주세요.');
   }
   const source = sources[book];
+  if (!source?.path || !Number.isSafeInteger(source.pages)) {
+    throw fail(503, '문제집 PDF 연결 설정을 확인해 주세요.');
+  }
   const number = Number(value);
   if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(number) || number > source.pages) {
     throw fail(400, `PDF 페이지를 1~${source.pages} 사이로 입력해 주세요.`);
@@ -75,20 +92,25 @@ async function pdfPage(book, value, crop = []) {
 }
 
 const jpeg = bytes => 'data:image/jpeg;base64,' + bytes.toString('base64');
-const scanScript = fileURLToPath(new URL('./scan-questions.ps1', import.meta.url));
+const windows = process.platform === 'win32';
+const scanScript = fileURLToPath(new URL(windows ? './scan-questions.ps1' : './scan-questions.py', import.meta.url));
 
 async function scanPage(book, pageNumber) {
   const bytes = await pdfPage(book, pageNumber);
   const temp = new URL('scan-' + randomUUID() + '.jpg', data);
   await writeFile(temp, bytes);
   try {
-    const { stdout } = await render('powershell.exe', [
+    const imagePath = fileURLToPath(temp);
+    const args = windows ? [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scanScript,
-      '-ImagePath', fileURLToPath(temp),
-    ], { timeout: 25000, windowsHide: true });
+      '-ImagePath', imagePath,
+    ] : [scanScript, imagePath];
+    const { stdout } = await render(windows ? 'powershell.exe' : 'python3', args, {
+      timeout: 25000, windowsHide: true,
+    });
     return JSON.parse(stdout);
   } catch {
-    throw fail(503, '스캔 문항 번호를 읽을 수 없습니다. Windows 한국어 OCR을 확인해 주세요.');
+    throw fail(503, '스캔 문항 번호를 읽을 수 없습니다. 한국어 OCR 설정을 확인해 주세요.');
   } finally {
     await unlink(temp);
   }
@@ -170,6 +192,8 @@ function validateExam(body) {
   return { date: body.date, title, questions };
 }
 
+const host = process.env.HOST || (RAILWAY_ENVIRONMENT_ID ? '0.0.0.0' : '127.0.0.1');
+const port = Number(process.env.PORT || 3847);
 createServer(async (req, res) => {
   const json = (status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -178,6 +202,7 @@ createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
+    if (req.method === 'GET' && path === '/health') return json(200, { status: 'ok' });
     if (req.method === 'GET' && path === '/') {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -242,6 +267,6 @@ createServer(async (req, res) => {
     if (!error.status) console.error(error);
     json(error.status || 500, { error: error.status ? error.message : '서버 오류가 발생했습니다.' });
   }
-}).listen(Number(process.env.PORT || 3847), '127.0.0.1', () => {
-  console.log(`http://127.0.0.1:${process.env.PORT || 3847}`);
+}).listen(port, host, () => {
+  console.log(`Listening on ${host}:${port}`);
 });
