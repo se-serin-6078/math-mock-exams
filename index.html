@@ -3,7 +3,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>수학 모의고사</title>
-
 <style>
 * { box-sizing: border-box; }
 :root { font: 16px/1.7 "Noto Serif KR", "Batang", "Malgun Gothic", serif; color: #111; background: #f0f0ef; }
@@ -71,6 +70,10 @@ dialog::backdrop { background: #1118; }
 .crop-page img { max-height: 65vh; object-fit: contain; margin: 0; pointer-events: none; }
 .selection { position: absolute; border: 2px solid #111; background: #1112; pointer-events: none; }
 .imported img { max-height: 210px; }
+.print-only { display: none; }
+.paper-options { clear: both; list-style: none; padding: 0; margin: 12px 0 0; }
+.paper-options li { display: inline-block; margin: 0 12px 4px 0; }
+.choices span.has-option { padding: 4px 7px; font: inherit; }
 @media(max-width:680px) {
   main { margin-top: 18px; padding: 0 12px; }
   header { min-height: 58px; padding-inline: 14px; }
@@ -80,6 +83,7 @@ dialog::backdrop { background: #1118; }
   @page { size: A4 portrait; margin: 14mm 15mm; }
   :root,body { background: #fff; color: #000; }
   header,#notice,.no-print { display: none !important; }
+  .print-only { display: block; }
   main { max-width: none; margin: 0; padding: 0; }
   section,fieldset,.paper { border-color: #777; box-shadow: none; background: #fff; }
   .paper-body { column-count: 2; column-gap: 12mm; }
@@ -152,7 +156,7 @@ function login() {
   form.append(labeled('접속 코드', node('input', null, { type: 'password', name: 'key', required: '', autocomplete: 'current-password' })));
   submit(form, '들어가기', async fields => {
     key = fields.get('key').trim();
-    await list();
+    await list(true);
     sessionStorage.setItem('exam-key', key);
   });
   card.append(node('h1', '모의고사 접속'), form);
@@ -161,9 +165,10 @@ function login() {
 
 logout.onclick = () => { sessionStorage.removeItem('exam-key'); key = ''; notice.textContent = ''; login(); };
 
-async function list() {
+async function list(openPreview = false) {
   const { role, exams } = await api('');
   logout.hidden = false;
+  if (role === 'admin' && openPreview) return createBatch();
   const top = node('div', null, { class: 'row between' });
   top.append(node('h1', role === 'admin' ? '시험 관리' : '모의고사 목록'));
   if (role === 'admin') top.append(button('새 시험 만들기', createBatch));
@@ -188,31 +193,85 @@ const choices = [1, 2, 3, 4, 5];
 const choiceMarks = ['①', '②', '③', '④', '⑤'];
 
 function parseRefs(input) {
-  const tokens = /\s*(?:[,/;·、]+\s*|그리고\s*)*(?:(\d+)\s*(?:페이지|쪽|p\b)|(\d+(?:\s*-\s*\d+)?)\s*번(?:\s*문제)?)/giy;
+  const tokens = /\s*(?:[,/;·、]+\s*|그리고\s*)*(?:(\d+)\s*(?:페이지|쪽|p\b)(?:\s*(?:에서|으로|에))?|(\d+(?:\s*[-–−]\s*\d+)?)\s*번(?:\s*문제)?)/giy;
   const refs = [];
   let page;
   let pendingPage = false;
   let offset = 0;
   while (input.slice(offset).trim()) {
     const match = tokens.exec(input);
-    if (!match) throw new Error('“72페이지 3번, 4번 / 76페이지 7번” 형식으로 입력해 주세요.');
+    if (!match) throw new Error('“9쪽 5번 / 12쪽 2-1번, 2-2번”처럼 입력해 주세요.');
     if (match[1]) {
-      if (pendingPage) throw new Error(page + '페이지의 문제 번호를 입력해 주세요.');
+      if (pendingPage) throw new Error(page + '쪽의 문제 번호를 입력해 주세요.');
       page = String(Number(match[1]));
       pendingPage = true;
     } else {
-      if (!page) throw new Error('문제 번호 앞에 PDF 페이지를 입력해 주세요.');
-      refs.push({ page, number: match[2].split('-').map(part => String(Number(part.trim()))).join('-') });
+      if (!page) throw new Error('문제 번호 앞에 쪽수를 입력해 주세요.');
+      refs.push({ page, number: match[2].split(/[-–−]/).map(part => String(Number(part.trim()))).join('-') });
       pendingPage = false;
     }
     offset = tokens.lastIndex;
   }
-  if (pendingPage) throw new Error(page + '페이지의 문제 번호를 입력해 주세요.');
+  if (pendingPage) throw new Error(page + '쪽의 문제 번호를 입력해 주세요.');
   if (!refs.length || refs.length > 20) throw new Error('한 번에 1~20문항을 입력해 주세요.');
   return refs;
 }
 
-function paper(exam, answerControls) {
+function numericVariants(input) {
+  const value = input.trim().normalize('NFKC').replace(/[−–]/gu, '-');
+  const parts = /^([+-]?)(\d{1,15})(?:\.(\d{1,8})|\s*\/\s*([1-9]\d{0,8}))?$/.exec(value);
+  if (!parts) throw new Error('정답을 숫자 하나로 입력해 주세요. 예: -3, 2.5, 3/4');
+  const [, sign, integer, fraction = '', denominator] = parts;
+  const correct = (sign === '-' ? -1n : 1n) * BigInt(integer + fraction);
+  const magnitude = BigInt(integer);
+  const step = fraction || denominator ? 1n : magnitude >= 100n ? 5n : magnitude >= 20n ? 2n : 1n;
+  function format(number) {
+    if (denominator) return number + '/' + denominator;
+    if (!fraction) return String(number);
+    const digits = String(number < 0n ? -number : number).padStart(fraction.length + 1, '0');
+    return (number < 0n ? '-' : '') + digits.slice(0, -fraction.length) + '.' + digits.slice(-fraction.length);
+  }
+  return { correct: format(correct), nearby: [-2n, -1n, 1n, 2n].map(offset => format(correct + offset * step)) };
+}
+
+function numericChoices(input) {
+  const parts = (Array.isArray(input) ? input : [input]).map(numericVariants);
+  const correct = parts.map(part => part.correct).join(', ');
+  const options = [correct, ...[0, 1, 2, 3].map(index => parts.map((part, position) =>
+    position === index % parts.length ? part.nearby[index] : part.correct).join(', '))];
+  for (let i = options.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [options[i], options[j]] = [options[j], options[i]];
+  }
+  return { options, answer: options.indexOf(correct) + 1 };
+}
+
+function showOptions(field, options) {
+  if (!options) return;
+  const list = node('ol', null, { class: 'paper-options', role: 'list' });
+  options.forEach((option, i) => list.append(node('li', choiceMarks[i] + ' ' + option)));
+  field.append(list);
+}
+
+function choiceButtons(field, question, index) {
+  const row = node('div', null, { class: 'row choices no-print', role: 'group', 'aria-label': '답안 선택' });
+  for (const choice of choices) {
+    const label = node('label');
+    const option = question.options?.[choice - 1];
+    label.append(node('input', null, { type: 'radio', name: 'q' + index, value: choice, required: '',
+      'aria-label': option === undefined ? choice + '번' : choice + '번 ' + option }),
+      node('span', choiceMarks[choice - 1] + (option === undefined ? '' : ' ' + option),
+        { class: option === undefined ? '' : 'has-option', 'aria-hidden': 'true' }));
+    row.append(label);
+  }
+  field.append(row);
+}
+
+function questionSource(question) {
+  return question?.page && question?.number ? `${question.page}쪽 ${question.number}번` : '';
+}
+
+function paper(exam, interactive = false) {
   const container = node('article', null, { class: 'paper', 'aria-labelledby': 'paper-area' });
   const heading = node('div', null, { class: 'paper-header' });
   const meta = node('div', null, { class: 'paper-meta' });
@@ -227,44 +286,89 @@ function paper(exam, answerControls) {
     field.append(node('legend', (i + 1) + '.'));
     if (q.text) field.append(node('p', q.text, { class: 'question' }));
     if (q.image) field.append(node('img', null, { src: q.image, alt: (i + 1) + '번 문제' }));
-    if (answerControls) field.append(answerControls(q, i));
+    if (q.key?.instruction) field.append(node('p', q.key.instruction, { class: 'question' }));
+    if (interactive && (q.type === 'short' || q.type === 'written')) {
+      const label = labeled('답안', node('input', null, { name: 'q' + i, required: '', maxlength: '300',
+        placeholder: '여러 답은 순서대로 쉼표로 구분' }));
+      label.className = 'written-answer no-print';
+      field.append(label);
+    } else if (interactive) {
+      if (q.options) {
+        const printOptions = node('div', null, { class: 'print-only' });
+        showOptions(printOptions, q.options);
+        field.append(printOptions);
+      }
+      choiceButtons(field, q, i);
+    } else {
+      showOptions(field, q.options);
+    }
     body.append(field);
   });
   container.append(heading, body);
   return container;
 }
 
+function previewResults(questions, fields) {
+  const answers = questions.map((_, i) => Number(fields.get('q' + i)));
+  const correct = questions.filter((q, i) => q.answer === answers[i]).length;
+  const card = node('section', null, { class: 'no-print', role: 'status' });
+  const detail = node('ol');
+  questions.forEach((q, i) => detail.append(node('li',
+    `${questionSource(q)} · ${q.answer === answers[i] ? '정답' : '오답'} · 선택 ${answers[i]}번 · 정답 ${q.answer}번`)));
+  card.append(node('h2', '채점 결과'), node('p', `${Math.round(correct * 100 / questions.length)}점`, { class: 'score' }), detail);
+  return card;
+}
+
+const workbookOptions = [
+  ['3', '풍산자 개념완성 1-1'],
+  ['1', '풍산자 개념완성 (도형)'],
+  ['2', '풍산자 반복수학'],
+];
+
 function createBatch() {
   const form = node('form', null, { class: 'no-print' });
-  const date = node('input', null, { name: 'date', type: 'date', required: '' });
-  date.value = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', dateStyle: 'short' }).format(new Date());
-  const title = node('input', null, { name: 'title', required: '', maxlength: '100' });
-  title.value = '수학 모의고사';
-  form.append(labeled('시험 날짜', date), labeled('시험 이름', title),
-    labeled('문제집', select('book', [['1', '풍산자 개념완성'], ['2', '풍산자 반복수학']])),
-    labeled('가져올 문제', node('textarea', null, { name: 'refs', rows: '4', required: '', maxlength: '700',
-      placeholder: '72페이지 3번문제 4번문제 5번문제 / 76페이지 7번문제' })));
+  form.append(labeled('문제집', select('book', workbookOptions)),
+    labeled('가져올 문제 (책에 인쇄된 쪽수)', node('textarea', null, { name: 'refs', rows: '4', required: '', maxlength: '700',
+      placeholder: '9쪽 5번 / 12쪽 2-1번, 2-2번 / 13쪽 4-2번' })));
   const preview = node('div');
   let version = 0;
   form.oninput = () => { version++; preview.replaceChildren(); };
-  submit(form, '시험지 만들기', async fields => {
+  submit(form, '시험지 미리보기', async fields => {
     const refs = parseRefs(fields.get('refs').trim());
     const current = ++version;
-    preview.replaceChildren(node('p', 'PDF에서 문항을 찾고 있습니다.', { role: 'status', class: 'no-print' }));
+    preview.replaceChildren(node('p', '시험지를 만들고 있습니다.', { role: 'status', class: 'no-print' }));
     try {
       const { found, missing } = await api('/pdf/import', { book: fields.get('book'), refs });
       if (current !== version) return;
+      const questions = found.map(question => question.key?.kind === 'number'
+        ? { ...question, ...numericChoices(question.key.answer) }
+        : { ...question, answer: question.key?.answer });
+      const refText = items => items.map(ref => ref.page + '쪽 ' + ref.number + '번').join(', ');
+      const unknown = questions.filter(q => !choices.includes(q.answer));
       preview.replaceChildren();
-      if (missing.length) preview.append(node('p', '찾지 못한 문항 · ' + missing.map(ref => ref.page + '쪽 ' + ref.number + '번').join(', '),
-        { role: 'status', class: 'no-print' }));
-      if (!found.length) return;
-      const actions = node('div', null, { class: 'row no-print' });
-      actions.append(button('시험지 인쇄', () => window.print(), true));
-      if (!missing.length) actions.append(button('시험 등록', async () => {
-        await api('', { date: fields.get('date'), title: fields.get('title'), questions: found });
-        await list();
-      }));
-      preview.append(actions, paper({ title: fields.get('title'), date: fields.get('date'), questions: found }));
+      if (missing.length) preview.append(node('p', '찾지 못한 문항 · ' + refText(missing), { role: 'status' }));
+      if (unknown.length) preview.append(node('p', '원문 미리보기 · 유형 또는 정답 확인이 필요한 문항: ' + refText(unknown), { role: 'status' }));
+      if (!questions.length) return;
+      const exam = { title: missing.length || unknown.length ? '시험지 초안' : '수학 모의고사', questions };
+      if (!missing.length && !unknown.length) {
+        const answers = node('form');
+        const result = node('div', null, { class: 'no-print' });
+        const sheet = paper(exam, true);
+        const actions = node('div', null, { class: 'paper-actions no-print' });
+        sheet.append(actions);
+        answers.append(sheet);
+        submit(answers, '채점 결과 보기', fields => {
+          result.replaceChildren(previewResults(questions, fields));
+          result.scrollIntoView({ block: 'start' });
+        }, actions);
+        answers.onchange = () => result.replaceChildren();
+        const print = button('시험지 인쇄', () => window.print(), true);
+        print.classList.add('no-print');
+        preview.append(print, answers, result);
+      } else {
+        preview.append(paper(exam));
+      }
+      preview.scrollIntoView({ block: 'start' });
     } catch (error) {
       if (current !== version) return;
       preview.replaceChildren();
@@ -342,15 +446,16 @@ async function create() {
     if (questions.children.length >= 20) throw new Error('한 시험에 최대 20문항을 넣을 수 있습니다.');
     const field = node('fieldset');
     const grid = node('div', null, { class: 'grid' });
-    const book = select('book', [['1', '풍산자 개념완성'], ['2', '풍산자 반복수학']]);
+    const book = select('book', workbookOptions);
     const page = node('input', null, { name: 'page', required: '', inputmode: 'numeric', pattern: '[0-9]+' });
     const number = node('input', null, { name: 'number', required: '' });
-    const type = select('type', [['choice', '5지선다'], ['short', '단답형']]);
+    const type = select('type', [['choice', '5지선다'], ['short', '단답형'], ['number', '숫자 5지선다로 변환']]);
     const answer = node('div');
     function answerField() {
       answer.replaceChildren(type.value === 'choice'
         ? labeled('정답 번호', select('answer', [['', '선택'], ...choices.map(n => [n, n + '번'])]))
-        : labeled('정답', node('input', null, { name: 'answer', required: '', maxlength: '300', placeholder: '여러 답은 순서대로 쉼표로 구분' })));
+        : labeled('정답', node('input', null, { name: 'answer', required: '', maxlength: '300',
+          placeholder: type.value === 'number' ? '예: -3, 2.5, 3/4' : '여러 답은 순서대로 쉼표로 구분' })));
     }
     type.onchange = answerField;
     answerField();
@@ -362,14 +467,14 @@ async function create() {
       const source = { book: book.value, page: page.value.trim(), number: number.value.trim() };
       const { image } = await api('/pdf/' + source.book + '?page=' + encodeURIComponent(source.page));
       if (field.isConnected && book.value === source.book && page.value.trim() === source.page && number.value.trim() === source.number) {
-        await pickRegion(image, 'PDF ' + source.page + '쪽 · ' + source.number + '번', crop => {
+        await pickRegion(image, '책 ' + source.page + '쪽 · ' + source.number + '번', crop => {
           fileInput.value = '';
           imported.replaceChildren(node('img', null, { src: crop, alt: '가져온 문제 원문' }),
             button('가져온 이미지 빼기', () => imported.replaceChildren(), true));
         });
       }
     }, true);
-    grid.append(labeled('문제집', book), labeled('PDF 페이지', page), labeled('원래 문제 번호', number),
+    grid.append(labeled('문제집', book), labeled('책에 인쇄된 쪽수', page), labeled('원래 문제 번호', number),
       labeled('답안 유형', type), answer);
     field.append(node('legend', (questions.children.length + 1) + '번 문항'), grid, importButton, imported,
       labeled('문제 원문과 보기', node('textarea', null, { name: 'text', rows: '3', maxlength: '12000' })),
@@ -395,34 +500,23 @@ async function create() {
         reader.onerror = () => reject(new Error('이미지를 읽을 수 없습니다.'));
         reader.readAsDataURL(file);
       }) : (field.querySelector('.imported img')?.src || '');
+      const type = get('type').value;
+      const exact = get('answer').value.trim();
+      const scoring = type === 'number' ? numericChoices(exact) : { answer: type === 'choice' ? Number(exact) : exact };
       selected.push({ book: get('book').value, page: get('page').value, number: get('number').value,
-        text: get('text').value, image, answer: get('type').value === 'choice' ? Number(get('answer').value) : get('answer').value.trim() });
+        text: get('text').value, image, ...scoring });
     }
     await api('', { title: data.get('title'), date: data.get('date'), questions: selected });
     await list();
   });
   view.replaceChildren(button('시험 목록', list, true), node('h1', '새 시험 만들기'),
-    node('p', '문제집, PDF 페이지, 문제 번호를 입력하고 문제 영역을 선택하세요. 정답을 입력하면 제출할 때 자동 채점합니다.', { class: 'muted' }), form);
+    node('p', '문제집, 책에 인쇄된 쪽수, 문항 번호를 입력하고 문제 영역을 선택하세요.', { class: 'muted' }), form);
 }
 
 async function take(id) {
   const exam = await api('/' + id);
   const form = node('form');
-  const sheet = paper(exam, (q, i) => {
-    if (q.type === 'short' || q.type === 'written') {
-      const label = labeled('답안', node('input', null, { name: 'q' + i, required: '', maxlength: '300', placeholder: '여러 답은 순서대로 쉼표로 구분' }));
-      label.className = 'written-answer no-print';
-      return label;
-    }
-    const row = node('div', null, { class: 'row choices no-print', role: 'group', 'aria-label': '답안 선택' });
-    for (const choice of choices) {
-      const label = node('label');
-      label.append(node('input', null, { type: 'radio', name: 'q' + i, value: choice, required: '', 'aria-label': choice + '번' }),
-        node('span', choiceMarks[choice - 1], { 'aria-hidden': 'true' }));
-      row.append(label);
-    }
-    return row;
-  });
+  const sheet = paper(exam, true);
   const actions = node('div', null, { class: 'paper-actions no-print' });
   sheet.append(actions);
   form.append(sheet);
@@ -435,6 +529,11 @@ async function take(id) {
     if (result.score === null) card.append(node('h2', '답안을 제출했습니다.'));
     else card.append(node('h2', '채점 결과'), node('p', result.score + '점', { class: 'score' }),
       node('p', result.total + '문항 중 ' + result.correct + '문항 정답'));
+    if (exam.questions.some(questionSource)) {
+      const detail = node('ol');
+      for (const q of exam.questions) detail.append(node('li', questionSource(q) || '출처 정보 없음'));
+      card.append(detail);
+    }
     card.append(button('시험 목록', list));
     view.replaceChildren(node('h1', exam.title), card);
   }, actions);
@@ -458,21 +557,23 @@ async function results(id) {
     const detail = node('ol');
     attempt.answers.forEach((answer, i) => {
       const expected = exam.questions[i].answer;
+      const source = questionSource(exam.questions[i]);
+      const prefix = source ? source + ' · ' : '';
       if (expected === null) {
-        detail.append(node('li', '응답 ' + answer));
+        detail.append(node('li', prefix + '응답 ' + answer));
         return;
       }
       const format = value => typeof value === 'number' ? value + '번' : value;
       const normalize = value => value.normalize('NFKC').replace(/\s+/gu, '').replace(/−/gu, '-');
       const correct = typeof expected === 'string' ? normalize(answer) === normalize(expected) : answer === expected;
-      detail.append(node('li', '응답 ' + format(answer) + ' · 정답 ' + format(expected) + ' · ' + (correct ? '정답' : '오답')));
+      detail.append(node('li', prefix + '응답 ' + format(answer) + ' · 정답 ' + format(expected) + ' · ' + (correct ? '정답' : '오답')));
     });
     card.append(node('h2', attempt.score < 0 ? '답안 제출' : attempt.score + '점'), node('p', when), detail);
     view.append(card);
   }
 }
 
-if (key) list().catch(login);
+if (key) list(true).catch(login);
 else login();
 </script>
 </html>
