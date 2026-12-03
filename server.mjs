@@ -51,6 +51,8 @@ const attempts = db.prepare('SELECT * FROM attempts WHERE exam_id = ? ORDER BY r
 const insertAttempt = db.prepare('INSERT INTO attempts VALUES (?, ?, ?, ?, ?)');
 const page = readFileSync(new URL('./index.html', import.meta.url));
 const validChoice = value => Number.isInteger(value) && value >= 1 && value <= 5;
+const validChoiceSet = (value, count) => Array.isArray(value) && value.length === count &&
+  value.every(validChoice) && new Set(value).size === count;
 const matches = (value, key) => {
   const supplied = Buffer.from(value ?? '');
   const expected = Buffer.from(key);
@@ -65,7 +67,9 @@ const normalize = answer => answer.normalize('NFKC').replace(/\s+/gu, '').replac
 const validShort = value => typeof value === 'string' && value.length <= 300 && !!normalize(value);
 const isCorrect = (answer, expected) => typeof expected === 'string'
   ? normalize(answer) === normalize(expected)
-  : answer === expected;
+  : Array.isArray(expected)
+    ? validChoiceSet(answer, expected.length) && expected.every(value => answer.includes(value))
+    : answer === expected;
 
 function readPdfSources() {
   try {
@@ -117,7 +121,7 @@ async function scanPage(book, pageNumber) {
     });
     return JSON.parse(stdout);
   } catch {
-    throw fail(503, '스캔 문항 번호를 읽을 수 없습니다. 한국어 OCR 설정을 확인해 주세요.');
+    throw fail(422, '문항 번호를 자동으로 읽지 못했습니다.');
   } finally {
     await unlink(temp);
   }
@@ -128,7 +132,8 @@ async function importQuestions({ book, refs } = {}) {
       !refs.every(ref => ref && /^[1-9]\d{0,2}$/.test(ref.page) && /^[1-9]\d{0,2}(?:-[1-9]\d?)?$/.test(ref.number))) {
     throw fail(400, '문제집과 1~20개의 페이지·문항 번호를 입력해 주세요.');
   }
-  const regions = readPdfSources()[book]?.questionRegions;
+  const source = readPdfSources()[book];
+  const regions = source?.questionRegions;
   const keysForBook = questionKeys[book];
   const pages = new Map();
   const found = [];
@@ -142,8 +147,20 @@ async function importQuestions({ book, refs } = {}) {
       found.push({ book, page, number, text: '', image: jpeg(bytes), answer: null });
       continue;
     }
-    if (!pages.has(page)) pages.set(page, await scanPage(book, page));
-    const { width, height, labels } = pages.get(page);
+    if (!pages.has(page)) {
+      try {
+        pages.set(page, await scanPage(book, page));
+      } catch (error) {
+        if (error.status !== 400 && error.status !== 422) throw error;
+        pages.set(page, { error: error.message });
+      }
+    }
+    const scanned = pages.get(page);
+    if (scanned.error) {
+      missing.push({ page, number, reason: scanned.error });
+      continue;
+    }
+    const { width, height, labels } = scanned;
     const matches = labels.filter(label => label.number === number);
     if (matches.length !== 1) {
       missing.push({ page, number });
@@ -155,7 +172,7 @@ async function importQuestions({ book, refs } = {}) {
     const x = Math.floor((label.x - .012) * width);
     const y = Math.floor((label.y - .008) * height);
     const fullWidth = book === '3' && !labels.some(item => item.column);
-    const right = Math.floor((label.column ? .946 : fullWidth ? .69 : .496) * width);
+    const right = Math.floor((label.column ? .96 : fullWidth ? .72 : .496) * width);
     const bottom = Math.floor((next ? next.y - .004 : .927) * height);
     if (bottom - y < 20 || right - x < 20) {
       missing.push({ page, number });
@@ -166,7 +183,9 @@ async function importQuestions({ book, refs } = {}) {
     ]);
     found.push({ book, page, number, text: '', image: jpeg(bytes), answer: null });
   }
-  return { found: found.map(question => ({ ...question, key: keysForBook?.[question.page]?.[question.number] })), missing };
+  const withKey = question => ({ ...question, key: keysForBook?.[question.page]?.[question.number] ??
+    source?.questionKeys?.[question.page]?.[question.number] });
+  return { found: found.map(withKey), missing: missing.map(withKey) };
 }
 
 async function readBody(req) {
@@ -202,17 +221,19 @@ function validateExam(body) {
         !bookIds.includes(q.book) || !q.page.trim() || !q.number.trim() ||
         (!q.text.trim() && !q.image) || q.text.length > 12000 ||
         (q.image && (q.image.length > 2_000_000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(q.image))) ||
-        !(q.answer === null || validChoice(q.answer) || validShort(q.answer))) {
+        !(q.answer === null || validChoice(q.answer) || validShort(q.answer) ||
+          (Array.isArray(q.answer) && q.answer.length >= 2 && q.answer.length <= 4 && validChoiceSet(q.answer, q.answer.length)))) {
       throw fail(400, `${i + 1}번 문항의 출처, 원문, 정답 또는 이미지 크기를 확인해 주세요.`);
     }
     const options = q.options;
     if (options !== undefined && (!validChoice(q.answer) || !Array.isArray(options) || options.length !== 5 ||
-        !options.every(value => typeof value === 'string' && value.length <= 80 && /^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(value)) ||
+        !options.every(value => typeof value === 'string' && value.length <= 128 &&
+          value.split(', ').every(part => /^-?\d+(?:\.\d+|\/[1-9]\d*)?$/.test(part))) ||
         new Set(options).size !== 5)) {
       throw fail(400, `${i + 1}번 문항의 숫자 보기 5개와 정답 위치를 확인해 주세요.`);
     }
     return { book: q.book, page: q.page.trim(), number: q.number.trim(), text: q.text, image: q.image, answer: q.answer,
-      ...(options === undefined ? {} : { options }) };
+      ...(options === undefined ? {} : { options, ...(q.optionKind === 'choice-set' ? { optionKind: q.optionKind } : {}) }) };
   });
   return { date: body.date, title, questions };
 }
@@ -265,8 +286,10 @@ createServer(async (req, res) => {
     if (!exam) throw fail(404, '시험을 찾을 수 없습니다.');
     const questions = JSON.parse(exam.questions);
     if (req.method === 'GET' && !route[2]) {
-      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer, options, page, number }) => ({
-        text, image, options, page, number, type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice',
+      return json(200, { ...exam, questions: admin ? questions : questions.map(({ text, image, answer, options, optionKind, page, number }) => ({
+        text, image, options, optionKind, page, number,
+        ...(Array.isArray(answer) ? { type: 'multi', selectionCount: answer.length }
+          : { type: answer === null ? 'written' : typeof answer === 'string' ? 'short' : 'choice' }),
       })) });
     }
     if (req.method === 'GET' && route[2]) {
@@ -277,15 +300,19 @@ createServer(async (req, res) => {
       if (admin) throw fail(403, '학생 코드로 접속해 주세요.');
       const { answers } = (await readBody(req)) ?? {};
       if (!Array.isArray(answers) || answers.length !== questions.length ||
-          !answers.every((answer, i) => questions[i].answer === null || typeof questions[i].answer === 'string'
-            ? validShort(answer) : validChoice(answer))) {
+          !answers.every((answer, i) => {
+            const expected = questions[i].answer;
+            if (expected === null || typeof expected === 'string') return validShort(answer);
+            if (Array.isArray(expected)) return validChoiceSet(answer, expected.length);
+            return validChoice(answer);
+          })) {
         throw fail(400, '모든 문항의 답을 입력해 주세요.');
       }
       const manual = questions.some(q => q.answer === null);
       const correct = manual ? null : questions.filter((q, i) => isCorrect(answers[i], q.answer)).length;
       const score = manual ? -1 : Math.round(correct * 100 / questions.length);
       insertAttempt.run(randomUUID(), exam.id, new Date().toISOString(), JSON.stringify(answers), score);
-      return json(201, { score: manual ? null : score, correct, total: questions.length });
+      return json(201, { submitted: true });
     }
     throw fail(405, '지원하지 않는 요청입니다.');
   } catch (error) {
