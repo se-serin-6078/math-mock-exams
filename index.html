@@ -3,56 +3,92 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>수학 모의고사</title>
+
 <style>
 * { box-sizing: border-box; }
-:root { font: 16px/1.55 system-ui, sans-serif; color: #172935; background: #eef4f5; }
-body { margin: 0; }
-header { background: #123842; color: white; padding: 26px max(20px, calc((100% - 880px) / 2)); display: flex; gap: 20px; align-items: center; justify-content: space-between; }
-header strong { font-size: 1.25rem; white-space: nowrap; }
-main { max-width: 920px; padding: 36px 20px 70px; margin: auto; }
-h1,h2,p { margin: 0 0 16px; }
-h1 { font-size: clamp(1.7rem, 5vw, 2.45rem); line-height: 1.2; }
-h2 { font-size: 1.15rem; }
-section, fieldset { background: white; padding: clamp(16px, 4vw, 28px); margin: 16px 0; border: 1px solid #d3e1e4; border-radius: 16px; min-width: 0; }
-fieldset legend { font-weight: 700; padding: 0 8px; }
-button, input, select, textarea { font: inherit; }
-button { border: 0; border-radius: 9px; color: white; background: #006659; padding: 9px 16px; cursor: pointer; font-weight: 650; }
+:root { font: 16px/1.7 "Noto Serif KR", "Batang", "Malgun Gothic", serif; color: #111; background: #f0f0ef; }
+body { margin: 0; min-height: 100vh; background: #f0f0ef; }
+header { min-height: 64px; padding: 12px max(20px,calc((100% - 960px)/2)); display: flex; align-items: center; gap: 16px; background: #fff; border-bottom: 1px solid #222; color: #111; }
+header::before { content: none; }
+header strong { margin-right: auto; font-size: 1rem; font-weight: 700; letter-spacing: .02em; }
+main { max-width: 960px; margin: 26px auto 64px; padding: 0 20px; }
+h1,h2,p { margin: 0 0 14px; }
+h1 { font-size: clamp(1.45rem,4vw,2rem); line-height: 1.35; font-weight: 700; color: #111; }
+h2 { font-size: 1.08rem; color: #111; }
+section, fieldset { min-width: 0; margin: 14px 0; padding: clamp(16px,3vw,24px); border: 1px solid #a7a7a7; border-radius: 0; background: #fff; box-shadow: none; }
+fieldset { border: 0; border-top: 1px solid #8c8c8c; padding: 14px 2px 18px; break-inside: avoid-column; }
+fieldset legend { padding: 0 7px 0 0; color: #111; font-weight: 700; }
+button,input,select,textarea { font: inherit; }
+button { padding: 9px 15px; border: 1px solid #222; border-radius: 2px; background: #222; color: #fff; font-weight: 650; cursor: pointer; }
+button:hover:not(:disabled) { background: #444; }
 button:disabled { opacity: .5; cursor: wait; }
-.secondary { color: #153b44; background: #deebed; }
-input, select, textarea { width: 100%; background: white; padding: 9px 12px; border: 1px solid #a8bec4; border-radius: 8px; color: inherit; }
+.secondary { border-color: #777; background: #fff; color: #222; box-shadow: none; }
+.secondary:hover:not(:disabled) { background: #eee; }
+input,select,textarea { width: 100%; padding: 9px 11px; border: 1px solid #8d8d8d; border-radius: 0; background: #fff; color: #111; }
+input:focus,select:focus,textarea:focus { outline: 2px solid #333; outline-offset: 1px; }
 label { display: block; margin-bottom: 10px; }
-label > span { display: block; margin-bottom: 4px; font-weight: 600; }
+label > span { display: block; margin-bottom: 4px; font-weight: 650; }
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .between { justify-content: space-between; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); gap: 12px; }
-.muted { color: #415d66; }
-.question { white-space: pre-wrap; overflow-wrap: anywhere; }
-img { display: block; max-width: 100%; height: auto; margin-bottom: 18px; }
-dialog { width: min(96vw, 820px); max-height: 94vh; padding: 18px; border: 1px solid #a8bec4; border-radius: 14px; color: inherit; }
-dialog::backdrop { background: #0e252aaa; }
+.muted { color: #555; }
+.question { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; }
+img { display: block; max-width: 100%; height: auto; margin: 12px 0 16px; }
+#notice { color: #111; }
+#notice:not(:empty) { margin-bottom: 14px; padding: 10px 13px; border: 1px solid #777; background: #fff; }
+.login { max-width: 430px; margin: 8vh auto 0; border-top: 2px solid #111; }
+.login h1 { margin-bottom: 22px; }
+.score { color: #111; font: 700 2.7rem/1.2 "Noto Serif KR", "Batang", serif; }
+ol { padding-inline-start: 24px; }
+.paper {
+  margin: 16px 0;
+  padding: clamp(16px, 4vw, 44px);
+  border: 1px solid #333;
+  background: #fff;
+  font-family: "Batang", "Noto Serif KR", serif;
+}
+.paper-header { margin-bottom: 16px; }
+.paper-title { text-align: center; font-size: clamp(1rem, 3vw, 1.35rem); font-weight: 700; margin: 0; }
+.paper-area { position: relative; margin: 0; padding: 3px 0 8px; text-align: center; font-size: clamp(1.85rem, 5vw, 2.7rem); letter-spacing: .12em; }
+.paper-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px; padding: 5px 0; border-top: 3px double #111; border-bottom: 1px solid #111; font-size: .9rem; }
+.paper-meta time { margin-left: auto; }
+.paper-body { column-count: 2; column-gap: 40px; column-rule: 1px solid #111; }
+.paper fieldset { display: inline-block; width: 100%; margin: 0 0 20px; padding: 0; border: 0; break-inside: avoid; }
+.paper legend { float: left; margin-right: .35em; padding: 0; }
+.paper .question { display: inline; }
+.paper img { clear: both; max-height: 52vh; object-fit: contain; object-position: left top; }
+.choices { clear: both; gap: 6px; margin: 12px 0 0; font-size: .9rem; }
+.choices label { position: relative; margin: 0; cursor: pointer; }
+.choices span { display: grid; place-items: center; margin: 0; min-width: 42px; min-height: 42px; border: 1px solid transparent; font: 500 1.3rem/1 "Malgun Gothic", sans-serif; }
+.choices input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.choices input:checked + span { border-color: #222; background: #222; color: #fff; }
+.choices input:focus-visible + span { outline: 2px solid #222; outline-offset: 2px; }
+.written-answer { clear: both; margin-top: 12px; }
+.paper-actions { margin-top: 16px; padding-top: 12px; border-top: 1px solid #111; text-align: right; }
+dialog { width: min(96vw,820px); max-height: 94vh; padding: 18px; border: 1px solid #555; border-radius: 0; color: #111; }
+dialog::backdrop { background: #1118; }
 .crop-page { width: fit-content; max-width: 100%; margin: auto; position: relative; touch-action: none; cursor: crosshair; user-select: none; }
 .crop-page img { max-height: 65vh; object-fit: contain; margin: 0; pointer-events: none; }
-.selection { position: absolute; border: 2px solid #006659; background: #00a58b2e; pointer-events: none; }
+.selection { position: absolute; border: 2px solid #111; background: #1112; pointer-events: none; }
 .imported img { max-height: 210px; }
-.choices label { margin: 0; cursor: pointer; }
-.choices span { display: inline-block; border: 1px solid #a8bec4; border-radius: 8px; padding: 9px 14px; }
-.choices input { width: auto; position: absolute; opacity: 0; }
-.choices input:checked + span { background: #006659; color: white; border-color: #006659; }
-.choices input:focus-visible + span { outline: 3px solid #2477a7; outline-offset: 3px; }
-#notice { color: #9c251d; }
-.login { max-width: 430px; margin-top: 40px; }
-.score { font-size: 3rem; font-weight: 750; color: #006659; }
-ol { padding-inline-start: 23px; }
-.paper img { max-height: 52vh; object-fit: contain; object-position: left top; }
+@media(max-width:680px) {
+  main { margin-top: 18px; padding: 0 12px; }
+  header { min-height: 58px; padding-inline: 14px; }
+  .paper-body { column-count: 1; }
+}
 @media print {
-  header, #notice, .no-print { display: none !important; }
-  :root, section, fieldset { background: white; }
-  main { padding: 0; max-width: none; }
-  fieldset { break-inside: avoid; }
+  @page { size: A4 portrait; margin: 14mm 15mm; }
+  :root,body { background: #fff; color: #000; }
+  header,#notice,.no-print { display: none !important; }
+  main { max-width: none; margin: 0; padding: 0; }
+  section,fieldset,.paper { border-color: #777; box-shadow: none; background: #fff; }
+  .paper-body { column-count: 2; column-gap: 12mm; }
+  .paper { border: 0; padding: 0; }
+  .paper fieldset { break-inside: avoid-column; }
   .paper img { max-height: 105mm; }
 }
 </style>
-<header><strong>수학 모의고사</strong><button type="button" class="secondary" id="logout" hidden>로그아웃</button></header>
+<header><strong>수학 모의고사</strong><button type="button" class="secondary" id="logout" hidden>나가기</button></header>
 <main><div id="notice" role="alert"></div><div id="view"></div></main>
 <script>
 const view = document.querySelector('#view');
@@ -103,9 +139,9 @@ function select(name, options) {
   return control;
 }
 
-function submit(form, text, fn) {
+function submit(form, text, fn, container = form) {
   const control = node('button', text, { type: 'submit' });
-  form.append(control);
+  container.append(control);
   form.onsubmit = event => { event.preventDefault(); run(() => fn(new FormData(form)), control); };
 }
 
@@ -149,6 +185,7 @@ async function list() {
 }
 
 const choices = [1, 2, 3, 4, 5];
+const choiceMarks = ['①', '②', '③', '④', '⑤'];
 
 function parseRefs(input) {
   const tokens = /\s*(?:[,/;·、]+\s*|그리고\s*)*(?:(\d+)\s*(?:페이지|쪽|p\b)|(\d+(?:\s*-\s*\d+)?)\s*번(?:\s*문제)?)/giy;
@@ -175,15 +212,25 @@ function parseRefs(input) {
   return refs;
 }
 
-function paper(questions) {
-  const container = node('div', null, { class: 'paper' });
-  questions.forEach((q, i) => {
+function paper(exam, answerControls) {
+  const container = node('article', null, { class: 'paper', 'aria-labelledby': 'paper-area' });
+  const heading = node('div', null, { class: 'paper-header' });
+  const meta = node('div', null, { class: 'paper-meta' });
+  const date = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'long', timeZone: 'UTC' });
+  meta.append(node('span', '총 ' + exam.questions.length + '문항'));
+  if (exam.date) meta.append(node('time', date.format(new Date(exam.date)), { datetime: exam.date }));
+  heading.append(node('p', exam.title, { class: 'paper-title' }),
+    node('h1', '수학 영역', { class: 'paper-area', id: 'paper-area' }), meta);
+  const body = node('div', null, { class: 'paper-body' });
+  exam.questions.forEach((q, i) => {
     const field = node('fieldset');
-    field.append(node('legend', (i + 1) + '번'));
+    field.append(node('legend', (i + 1) + '.'));
     if (q.text) field.append(node('p', q.text, { class: 'question' }));
     if (q.image) field.append(node('img', null, { src: q.image, alt: (i + 1) + '번 문제' }));
-    container.append(field);
+    if (answerControls) field.append(answerControls(q, i));
+    body.append(field);
   });
+  container.append(heading, body);
   return container;
 }
 
@@ -217,7 +264,7 @@ function createBatch() {
         await api('', { date: fields.get('date'), title: fields.get('title'), questions: found });
         await list();
       }));
-      preview.append(node('h2', fields.get('title')), actions, paper(found));
+      preview.append(actions, paper({ title: fields.get('title'), date: fields.get('date'), questions: found }));
     } catch (error) {
       if (current !== version) return;
       preview.replaceChildren();
@@ -361,25 +408,24 @@ async function create() {
 async function take(id) {
   const exam = await api('/' + id);
   const form = node('form');
-  exam.questions.forEach((q, i) => {
-    const field = node('fieldset');
-    field.append(node('legend', (i + 1) + '번 문항'));
-    if (q.text) field.append(node('p', q.text, { class: 'question' }));
-    if (q.image) field.append(node('img', null, { src: q.image, alt: (i + 1) + '번 문제 원문' }));
+  const sheet = paper(exam, (q, i) => {
     if (q.type === 'short' || q.type === 'written') {
-      field.append(labeled('답안', node('input', null, { name: 'q' + i, required: '', maxlength: '300', placeholder: '여러 답은 순서대로 쉼표로 구분' })));
-      form.append(field);
-      return;
+      const label = labeled('답안', node('input', null, { name: 'q' + i, required: '', maxlength: '300', placeholder: '여러 답은 순서대로 쉼표로 구분' }));
+      label.className = 'written-answer no-print';
+      return label;
     }
-    const row = node('div', null, { class: 'row choices' });
+    const row = node('div', null, { class: 'row choices no-print', role: 'group', 'aria-label': '답안 선택' });
     for (const choice of choices) {
       const label = node('label');
-      label.append(node('input', null, { type: 'radio', name: 'q' + i, value: choice, required: '' }), node('span', choice + '번'));
+      label.append(node('input', null, { type: 'radio', name: 'q' + i, value: choice, required: '', 'aria-label': choice + '번' }),
+        node('span', choiceMarks[choice - 1], { 'aria-hidden': 'true' }));
       row.append(label);
     }
-    field.append(row);
-    form.append(field);
+    return row;
   });
+  const actions = node('div', null, { class: 'paper-actions no-print' });
+  sheet.append(actions);
+  form.append(sheet);
   submit(form, '답안 제출', async fields => {
     const result = await api('/' + id + '/attempts', { answers: exam.questions.map((q, i) => {
       const answer = fields.get('q' + i);
@@ -391,8 +437,10 @@ async function take(id) {
       node('p', result.total + '문항 중 ' + result.correct + '문항 정답'));
     card.append(button('시험 목록', list));
     view.replaceChildren(node('h1', exam.title), card);
-  });
-  view.replaceChildren(button('시험 목록', list, true), node('h1', exam.title), node('p', exam.date), form);
+  }, actions);
+  const back = button('시험 목록', list, true);
+  back.classList.add('no-print');
+  view.replaceChildren(back, form);
 }
 
 async function results(id) {
@@ -401,7 +449,7 @@ async function results(id) {
   view.append(button('시험지 보기', () => {
     const actions = node('div', null, { class: 'row no-print' });
     actions.append(button('응시 결과', () => results(id), true), button('시험지 인쇄', () => window.print(), true));
-    view.replaceChildren(actions, node('h1', exam.title), paper(exam.questions));
+    view.replaceChildren(actions, paper(exam));
   }, true));
   if (!attempts.length) view.append(node('section', '제출된 답안이 없습니다.'));
   for (const attempt of attempts) {
